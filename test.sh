@@ -4,7 +4,7 @@
 PATH_TO_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAIN_SCRIPT="$PATH_TO_SCRIPT/main.sh"
 TEST_IMG="/tmp/test_disk.img"
-TEST_MOUNT="/mnt/test_lab"
+TEST_MOUNT="$HOME/test_lab_mount"
 PATH_TO_BACKUPS="$HOME/backup"
 
 echo "Директория скриптов: $PATH_TO_SCRIPT"
@@ -24,13 +24,14 @@ cleanup() {
     #Выходим из папки логов если мы в ней
     cd /tmp 2>/dev/null
     
-    #Размонтируем виртуальный диск, если смонтирован
+    #Размонтируем виртуальный диск
     if mountpoint -q "$TEST_MOUNT" 2>/dev/null; then
-        sudo umount "$TEST_MOUNT" 2>/dev/null
+        fusermount -u "$TEST_MOUNT" 2>/dev/null
         echo "Виртуальный диск размонтирован"
     fi
     
-    sudo rmdir "$TEST_MOUNT" 2>/dev/null
+    #Удаляем временные файлы
+    rm -rf "$TEST_MOUNT" 2>/dev/null
     rm -f "$TEST_IMG"
     rm -rf "$PATH_TO_BACKUPS"
     
@@ -40,26 +41,37 @@ cleanup() {
 #Делаем очистку при выходе из скрипта
 trap cleanup EXIT
 
-#Создаем виртуальный диск в 5 шагов
+#Создаем виртуальный диск через FUSE
 echo "1. Создаем виртуальный диск 1GB..."
 dd if=/dev/zero of="$TEST_IMG" bs=1M count=1024 status=none
 
-echo "2. Форматируем диск в ext4..."
-mkfs.ext4 -F "$TEST_IMG" > /dev/null 2>&1
+echo "2. Форматируем диск в ext4 без предупреждений"
+mkfs.ext4 -O ^has_journal -F "$TEST_IMG" > /dev/null 2>&1
 
-echo "3. Монтируем виртуальный диск..."
-sudo mkdir -p "$TEST_MOUNT"
-sudo mount -o loop "$TEST_IMG" "$TEST_MOUNT"
-sudo chown $USER:$USER "$TEST_MOUNT"
+echo "3. Монтируем виртуальный диск в user space через FUSE..."
+mkdir -p "$TEST_MOUNT"
+
+#Используем fuse2fs для монтирования без sudo-прав 
+fuse2fs -o rw,fakeroot "$TEST_IMG" "$TEST_MOUNT" &
+FUSE_PID=$!
+sleep 2  #Даем время для монтирования
+
+#Проверяем что диск успешно смонтирован
+if ! mountpoint -q "$TEST_MOUNT"; then
+    echo "Ошибка: не удалось смонтировать виртуальный диск через FUSE"
+    exit 1
+fi
+
+echo "4. Виртуальный диск успешно смонтирован"
 
 #Создаем папку с логами(на виртуальном диске)
 PATH_TO_LOGS="$TEST_MOUNT/logs"
 mkdir -p "$PATH_TO_LOGS"
-echo "4. Виртуальный диск готов: $PATH_TO_LOGS"
+echo "5. Папка логов готова: $PATH_TO_LOGS"
 
 #Создаем папку с бэкапами
 mkdir -p "$PATH_TO_BACKUPS"
-echo "5. Папка бэкапов: $PATH_TO_BACKUPS"
+echo "6. Папка бэкапов: $PATH_TO_BACKUPS"
 
 #Функция, чтобы было удобно создавать тестовые случаи(файлы) по 3 параметрам: количество, размер, название(чтобы было удобно различать разные тесты между собой)
 create_test_files() {
